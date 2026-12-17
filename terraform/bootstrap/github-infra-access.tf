@@ -180,6 +180,12 @@ locals {
       Condition = { StringEquals = { "iam:PassedToService" = ["eks.amazonaws.com", "ec2.amazonaws.com", "eks-nodegroup.amazonaws.com"] } }
     },
     {
+      Sid      = "ReadEksNodegroupServiceLinkedRole"
+      Effect   = "Allow"
+      Action   = "iam:GetRole"
+      Resource = "arn:aws:iam::${local.account_id}:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup"
+    },
+    {
       Sid      = "CreateRequiredServiceLinkedRoles"
       Effect   = "Allow"
       Action   = "iam:CreateServiceLinkedRole"
