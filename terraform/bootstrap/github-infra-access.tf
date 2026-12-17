@@ -15,7 +15,7 @@ locals {
   eks_managed_policies = [
     "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
     "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
-    "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
+    "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
     "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
   ]
 
@@ -86,6 +86,16 @@ locals {
       Condition = { StringEquals = local.environment_tags }
     },
     {
+      Sid      = "CreateTaggedSecurityGroupRules"
+      Effect   = "Allow"
+      Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress"]
+      Resource = "${local.ec2_arn}:security-group-rule/*"
+      Condition = { StringEquals = {
+        "aws:RequestTag/Project"     = "PX-114"
+        "aws:RequestTag/Environment" = var.environment
+      } }
+    },
+    {
       Sid      = "TagNetworkResourcesAtCreation"
       Effect   = "Allow"
       Action   = "ec2:CreateTags"
@@ -136,6 +146,12 @@ locals {
       Effect   = "Allow"
       Action   = ["rds:CreateDBInstance", "rds:ModifyDBInstance", "rds:DeleteDBInstance", "rds:CreateDBSubnetGroup", "rds:ModifyDBSubnetGroup", "rds:DeleteDBSubnetGroup", "rds:AddTagsToResource", "rds:RemoveTagsFromResource"]
       Resource = ["${local.rds_arn}:db:${local.infra_name}-postgres", "${local.rds_arn}:subgrp:${local.infra_name}"]
+    },
+    {
+      Sid      = "DescribeRegionalKmsKeysForDatabase"
+      Effect   = "Allow"
+      Action   = "kms:DescribeKey"
+      Resource = "arn:aws:kms:${local.region}:${local.account_id}:key/*"
     },
     {
       Sid      = "AllowRdsManagedPasswordCreation"
