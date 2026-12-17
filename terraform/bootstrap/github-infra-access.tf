@@ -15,7 +15,7 @@ locals {
   eks_managed_policies = [
     "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
     "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
-    "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
+    "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
     "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
   ]
 
@@ -86,6 +86,16 @@ locals {
       Condition = { StringEquals = local.environment_tags }
     },
     {
+      Sid      = "CreateTaggedSecurityGroupRules"
+      Effect   = "Allow"
+      Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress"]
+      Resource = "${local.ec2_arn}:security-group-rule/*"
+      Condition = { StringEquals = {
+        "aws:RequestTag/Project"     = "PX-114"
+        "aws:RequestTag/Environment" = var.environment
+      } }
+    },
+    {
       Sid      = "TagNetworkResourcesAtCreation"
       Effect   = "Allow"
       Action   = "ec2:CreateTags"
@@ -138,6 +148,12 @@ locals {
       Resource = ["${local.rds_arn}:db:${local.infra_name}-postgres", "${local.rds_arn}:subgrp:${local.infra_name}"]
     },
     {
+      Sid      = "DescribeRegionalKmsKeysForDatabase"
+      Effect   = "Allow"
+      Action   = "kms:DescribeKey"
+      Resource = "arn:aws:kms:${local.region}:${local.account_id}:key/*"
+    },
+    {
       Sid      = "AllowRdsManagedPasswordCreation"
       Effect   = "Allow"
       Action   = ["secretsmanager:CreateSecret", "secretsmanager:TagResource"]
@@ -164,6 +180,12 @@ locals {
       Condition = { StringEquals = { "iam:PassedToService" = ["eks.amazonaws.com", "ec2.amazonaws.com", "eks-nodegroup.amazonaws.com"] } }
     },
     {
+      Sid      = "ReadEksNodegroupServiceLinkedRole"
+      Effect   = "Allow"
+      Action   = "iam:GetRole"
+      Resource = "arn:aws:iam::${local.account_id}:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup"
+    },
+    {
       Sid      = "CreateRequiredServiceLinkedRoles"
       Effect   = "Allow"
       Action   = "iam:CreateServiceLinkedRole"
@@ -185,6 +207,12 @@ resource "aws_iam_role_policy" "github_infra" {
     Version = "2012-10-17"
     Statement = concat(
       local.infrastructure_read,
+      [{
+        Sid      = "ReadOwnRunnerRole"
+        Effect   = "Allow"
+        Action   = "iam:GetRole"
+        Resource = aws_iam_role.github[each.key].arn
+      }],
       [for statement in local.infrastructure_write : statement if each.key != "production-plan"],
     )
   })
