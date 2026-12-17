@@ -1,0 +1,149 @@
+name: PX-114 Terraform deploy
+
+on:
+  push:
+    branches: [dev, staging, main]
+    paths:
+      - terraform/infra/**
+      - .github/workflows/infra-deploy.yml
+
+concurrency:
+  group: px114-infra-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  AWS_REGION: us-east-2
+  TF_IN_AUTOMATION: "true"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: terraform/infra
+
+jobs:
+  plan:
+    name: ${{ github.ref_name == 'main' && 'Plan Production' || 'Plan and apply Terraform' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ github.ref_name == 'main' && 'production-plan' || github.ref_name }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_environment: ${{ github.ref_name == 'main' && 'production' || github.ref_name }}
+      AWS_ACCOUNT_ID: ${{ github.ref_name == 'main' && '157005429209' || (github.ref_name == 'staging' && '275685531385' || '270908226594') }}
+    outputs:
+      plan_key: ${{ steps.save.outputs.plan_key }}
+      plan_sha: ${{ steps.save.outputs.plan_sha }}
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_version: "1.15.8"
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ env.AWS_ACCOUNT_ID }}
+          role-session-name: px114-${{ github.run_id }}-plan
+
+      - name: Initialize and plan against the target account
+        run: |
+          actual_account=$(aws sts get-caller-identity --query Account --output text)
+          test "$actual_account" = "$AWS_ACCOUNT_ID"
+          bucket="px114-tfstate-${TF_VAR_environment}-${AWS_ACCOUNT_ID}"
+
+          terraform init -input=false -lockfile=readonly -backend-config="bucket=$bucket"
+          terraform plan -input=false -lock-timeout=5m -no-color \
+            -out="$RUNNER_TEMP/infra.tfplan" > "$RUNNER_TEMP/terraform-plan.log" || {
+            cat "$RUNNER_TEMP/terraform-plan.log"
+            exit 1
+          }
+
+          {
+            printf '## Terraform plan for %s\n\n' "$TF_VAR_environment"
+            printf 'AWS account `%s`, state `s3://%s/infra/terraform.tfstate`, commit `%s`.\n\n' \
+              "$actual_account" "$bucket" "$GITHUB_SHA"
+            printf '````text\n'
+            terraform show -no-color "$RUNNER_TEMP/infra.tfplan"
+            printf '````\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if ! terraform show -json "$RUNNER_TEMP/infra.tfplan" |
+              jq -e 'all(.resource_changes[]?; (.change.actions | index("delete")) == null)' > /dev/null; then
+            printf 'Deployment blocked: plan contains a deletion or replacement, or could not be verified.\n' >&2
+            exit 1
+          fi
+
+      - name: Apply saved Dev or Staging plan
+        if: github.ref_name != 'main'
+        run: terraform apply -input=false -lock-timeout=5m -no-color "$RUNNER_TEMP/infra.tfplan"
+
+      - name: Save Production plan for review
+        if: github.ref_name == 'main'
+        id: save
+        run: |
+          bucket="px114-tfstate-production-${AWS_ACCOUNT_ID}"
+          plan_key="plans/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/infra.tfplan"
+          plan_sha=$(sha256sum "$RUNNER_TEMP/infra.tfplan" | cut -d ' ' -f 1)
+
+          aws s3 cp --only-show-errors "$RUNNER_TEMP/infra.tfplan" "s3://$bucket/$plan_key"
+
+          printf 'plan_key=%s\nplan_sha=%s\n' "$plan_key" "$plan_sha" >> "$GITHUB_OUTPUT"
+          printf '\nSaved plan SHA-256: `%s`\n' "$plan_sha" >> "$GITHUB_STEP_SUMMARY"
+
+  apply-production:
+    name: Apply approved Production plan
+    if: github.ref_name == 'main'
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_ACCOUNT_ID: "157005429209"
+      TF_VAR_environment: production
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_version: "1.15.8"
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ env.AWS_ACCOUNT_ID }}
+          role-session-name: px114-${{ github.run_id }}-apply
+
+      - name: Verify and apply the reviewed plan
+        env:
+          PLAN_KEY: ${{ needs.plan.outputs.plan_key }}
+          PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
+        run: |
+          actual_account=$(aws sts get-caller-identity --query Account --output text)
+          test "$actual_account" = "$AWS_ACCOUNT_ID"
+          bucket="px114-tfstate-production-${AWS_ACCOUNT_ID}"
+
+          terraform init -input=false -lockfile=readonly -backend-config="bucket=$bucket"
+          aws s3 cp --only-show-errors "s3://$bucket/$PLAN_KEY" "$RUNNER_TEMP/infra.tfplan"
+
+          printf '%s  %s\n' "$PLAN_SHA" "$RUNNER_TEMP/infra.tfplan" | sha256sum -c -
+          printf 'Verified Production plan SHA-256: `%s`\n' "$PLAN_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+          terraform apply -input=false -lock-timeout=5m -no-color "$RUNNER_TEMP/infra.tfplan"
