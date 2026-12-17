@@ -185,6 +185,12 @@ resource "aws_iam_role_policy" "github_infra" {
     Version = "2012-10-17"
     Statement = concat(
       local.infrastructure_read,
+      [{
+        Sid      = "ReadOwnRunnerRole"
+        Effect   = "Allow"
+        Action   = "iam:GetRole"
+        Resource = aws_iam_role.github[each.key].arn
+      }],
       [for statement in local.infrastructure_write : statement if each.key != "production-plan"],
     )
   })
