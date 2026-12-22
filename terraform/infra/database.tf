@@ -11,7 +11,7 @@ resource "aws_security_group" "database" {
 
 resource "aws_vpc_security_group_ingress_rule" "postgres_from_nodes" {
   security_group_id            = aws_security_group.database.id
-  referenced_security_group_id = module.eks.node_security_group_id
+  referenced_security_group_id = module.eks.cluster_primary_security_group_id
   ip_protocol                  = "tcp"
   from_port                    = 5432
   to_port                      = 5432
@@ -34,4 +34,24 @@ resource "aws_db_instance" "database" {
   publicly_accessible     = false
   backup_retention_period = 1
   skip_final_snapshot     = true
+}
+
+output "database_host" {
+  value = aws_db_instance.database.address
+}
+
+output "database_port" {
+  value = aws_db_instance.database.port
+}
+
+output "database_name" {
+  value = aws_db_instance.database.db_name
+}
+
+output "database_master_username" {
+  value = aws_db_instance.database.username
+}
+
+output "database_master_secret_arn" {
+  value = aws_db_instance.database.master_user_secret[0].secret_arn
 }

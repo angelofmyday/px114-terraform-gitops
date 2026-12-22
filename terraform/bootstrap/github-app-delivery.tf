@@ -5,6 +5,7 @@ locals {
     "feature/px-109",
     "engineer/angelofmyday-px113",
     "feature/px-115",
+    "main",
   ]
 }
 
