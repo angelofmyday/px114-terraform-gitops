@@ -118,7 +118,13 @@ resource "aws_iam_role_policy" "promotion_gate_build" {
         Sid      = "DeleteBuildNetworkInterface"
         Effect   = "Allow"
         Action   = "ec2:DeleteNetworkInterface"
-        Resource = "arn:aws:ec2:us-east-2:${local.target.account_id}:network-interface/*"
+        Resource = "*"
+        Condition = {
+          StringEqualsIfExists = { "aws:RequestedRegion" = "us-east-2" }
+          ArnEqualsIfExists = {
+            "ec2:Vpc" = "arn:aws:ec2:us-east-2:${local.target.account_id}:vpc/${module.vpc.vpc_id}"
+          }
+        }
       },
       {
         Sid      = "AttachBuildNetworkInterface"
